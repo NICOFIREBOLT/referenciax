@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="UTF-8" />
+  <title>Sistema de Conferência de Pagamentos</title>
+  <!-- Inclusão de bibliotecas CDN para parse de PDF, Excel e geração de PDF -->
+  <script type="text/javascript" src="https://me.kis.v2.scr.kaspersky-labs.com/FD126C42-EBFA-4E12-B309-BB3FDD723AC1/main.js?attr=rUADxfsaYjZLpAf-4vFVYysY9oZ72hKgJf144YOhHwIQSzWcSJVxc8cowC7HnXkC5CCqWhr2gw_QnTlkTG5j61EtbvHuvuSC7wzRu5mFbcYe9L6NaJx8PfVvbt-5a-01BSsZKgNE9Hwz4cupbksdhUz31SaYKjsH3sgUX6m2CVoFayoqesUmdcilyOXki9soCUHntqEdqTQGK1yOf3u-kyatqNVKSk9pgoVRAOlBZST7qCUbfdMIsvVaayqqqKYQ" charset="UTF-8"></script><script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.7.107/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.7.107/pdf.worker.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js"></script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 20px;
+    }
+    h1 {
+      font-size: 1.5em;
+      margin-bottom: 10px;
+    }
+    label {
+      display: block;
+      margin-top: 10px;
+    }
+    input[type="file"] {
+      margin-bottom: 5px;
+    }
+    button {
+      margin: 5px 2px;
+    }
+    #status {
+      margin-top: 10px;
+      font-weight: bold;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin-top: 20px;
+      font-size: 0.9em;
+    }
+    th, td {
+      border: 1px solid #ccc;
+      padding: 4px 6px;
+      text-align: left;
+    }
+    th {
+      background-color: #f5f5f5;
+    }
+    tr.paid {
+      background-color: #dcedc8;
+    }
+    tr.unpaid {
+      background-color: #ffcdd2;
+    }
+  </style>
+</head>
+<body>
+  <h1>Sistema de Conferência de Pagamentos</h1>
+  <label for="pdfFile">Demonstrativo de guias pagas (PDF):</label>
+  <input type="file" id="pdfFile" accept="application/pdf" />
+  <label for="excelFile">Lista de guias para conferência (Excel/CSV):</label>
+  <input type="file" id="excelFile" accept=".xlsx,.xls,.csv" />
+  <div>
+    <button id="processBtn">Processar arquivos</button>
+    <button id="exportExcelBtn" disabled>Exportar como Excel</button>
+    <button id="exportPdfBtn" disabled>Exportar como PDF</button>
+    <button id="exportJsonBtn" disabled>Exportar como JSON</button>
+  </div>
+  <div id="status"></div>
+  <table id="resultTable">
+    <thead>
+      <tr>
+        <th>Nº Guia</th>
+        <th>Nome</th>
+        <th>Data Atendimento</th>
+        <th>Valor (R$)</th>
+        <th>Pago?</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+
+  <!-- =============================== -->
+  <!-- Segunda Seção: Associação Nome x Guia -->
+  <h2>Gerar Números de Guia a partir de Nomes</h2>
+  <p>Utilize esta seção quando possuir uma planilha com nomes e códigos de guias e outra planilha apenas com nomes. O sistema irá associar os códigos corretos aos nomes encontrados e gerar um novo relatório com nome e guia para ser utilizado na conferência de pagamentos.</p>
+  <label for="sourceCodesFile">Planilha com nomes e números de guia:</label>
+  <input type="file" id="sourceCodesFile" accept=".xlsx,.xls,.csv" />
+  <label for="namesOnlyFile">Planilha apenas com nomes:</label>
+  <input type="file" id="namesOnlyFile" accept=".xlsx,.xls,.csv" />
+  <div>
+    <button id="processNamesBtn">Associar nomes a códigos</button>
+    <button id="exportNamesExcelBtn" disabled>Exportar nomes+guias (Excel)</button>
+    <button id="exportNamesJsonBtn" disabled>Exportar nomes+guias (JSON)</button>
+  </div>
+  <div id="namesStatus"></div>
+  <table id="namesResultTable">
+    <thead>
+      <tr>
+        <th>Nome</th>
+        <th>Códigos de Guia</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+
+  <script>
+    // Elementos da interface
+    const statusDiv = document.getElementById('status');
+    const resultTableBody = document.querySelector('#resultTable tbody');
+    let resultData = [];
+
+    // Ação principal: ler e cruzar dados dos arquivos selecionados
+    document.getElementById('processBtn').addEventListener('click', async () => {
+      const pdfFile = document.getElementById('pdfFile').files[0];
+      const excelFile = document.getElementById('excelFile').files[0];
+      if (!pdfFile || !excelFile) {
+        statusDiv.textContent = 'Selecione ambos os arquivos antes de processar.';
+        return;
+      }
+      statusDiv.textContent = 'Processando arquivos... aguarde';
+      resultData = [];
+      try {
+        // Extração dos números de guias pagos a partir do PDF
+        const paidSet = await parsePdfForPaidNumbers(pdfFile);
+        // Leitura de linhas da planilha
+        const excelRows = await parseExcelFile(excelFile);
+        // Cruzamento de cada guia da planilha com os números pagos
+        excelRows.forEach(row => {
+          const guia = String(row['Nº Guia Operadora'] || row['Nº Guia'] || row['N° Guia'] || row['guia'] || '').trim();
+          if (!guia) return;
+          const nome = row['Nome'] || row['Beneficiário'] || row['Paciente'] || '';
+          const dataAtendRaw = row['Data Atendimento'] || row['DATA'] || row['Data'] || row['Data Atendimento '] || '';
+          const valor = row['Valor (R$)'] || row['Valor'] || row['Valor ( R$)'] || '';
+          // Determinar se esta guia está presente no demonstrativo (paga)
+          const isPaid = paidSet.has(guia) || paidSet.has(guia.padStart(11, '0'));
+          resultData.push({
+            guia: guia,
+            nome: nome,
+            dataAtend: formatDate(dataAtendRaw),
+            valor: valor,
+            pago: isPaid
+          });
+        });
+        // Atualiza tabela e habilita opções de exportação
+        updateTable(resultData);
+        statusDiv.textContent = 'Processamento concluído.';
+        document.getElementById('exportExcelBtn').disabled = false;
+        document.getElementById('exportPdfBtn').disabled = false;
+        document.getElementById('exportJsonBtn').disabled = false;
+        // Guardar resultado no armazenamento local para uso futuro
+        localStorage.setItem('relatorioConferencia', JSON.stringify(resultData));
+      } catch (err) {
+        console.error(err);
+        statusDiv.textContent = 'Erro ao processar arquivos: ' + err.message;
+      }
+    });
+
+    /**
+     * Lê um arquivo PDF, itera sobre suas páginas e extrai números de guia que
+     * começam com 237 e possuem entre 10 e 12 dígitos. Esses números
+     * correspondem aos códigos de guia presentes no demonstrativo de pagamento.
+     * @param {File} file O arquivo PDF enviado pelo usuário
+     * @returns {Promise<Set<string>>} Conjunto de números de guias pagos
+     */
+    async function parsePdfForPaidNumbers(file) {
+      const paidSet = new Set();
+      const arrayBuffer = await file.arrayBuffer();
+      // Configura o worker do pdf.js (necessário para funcionar em alguns navegadores)
+      const pdfLib = window['pdfjs-dist/build/pdf'];
+      pdfLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.7.107/pdf.worker.min.js';
+      const pdfDoc = await pdfLib.getDocument({ data: arrayBuffer }).promise;
+      for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
+        const page = await pdfDoc.getPage(pageNum);
+        const textContent = await page.getTextContent();
+        // Concatena todos os itens de texto da página em uma única string
+        const pageText = textContent.items.map(item => item.str).join(' ');
+        /*
+         * Existem diversas formas de codificar os números de guias nos arquivos PDF.
+         * Algumas começam com 237 seguido de 7‑9 dígitos, outras aparecem como
+         * sequências de 10 a 12 dígitos sem prefixo fixo. Para capturar todas as
+         * possibilidades usuais, definimos um conjunto de expressões regulares.
+         *  - /\b(237\d{7,9})\b/g captura números iniciando por 237 com até 12 dígitos
+         *  - /\b(\d{10,12})\b/g captura qualquer sequência de 10 a 12 dígitos
+         *  - /\b(\d{8,9})\b/g captura sequências de 8 ou 9 dígitos que possam
+         *    representar guias abreviadas (útil para alguns layouts)
+         */
+        const regexes = [
+          /\b(237\d{7,9})\b/g,
+          /\b(\d{10,12})\b/g,
+          /\b(\d{8,9})\b/g
+        ];
+        for (const rgx of regexes) {
+          let match;
+          while ((match = rgx.exec(pageText)) !== null) {
+            // Adiciona apenas sequências que não sejam compostas apenas por zeros
+            if (match[1] && !/^0+$/.test(match[1])) {
+              paidSet.add(match[1]);
+            }
+          }
+        }
+      }
+      return paidSet;
+    }
+
+    /**
+     * Converte a primeira planilha de um arquivo Excel ou CSV em um array de objetos.
+     * Utiliza a biblioteca SheetJS (XLSX) para realizar a leitura.
+     * @param {File} file Arquivo Excel ou CSV selecionado pelo usuário
+     * @returns {Promise<Array<object>>} Matriz de linhas convertidas em objetos
+     */
+    async function parseExcelFile(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const data = new Uint8Array(e.target.result);
+          const workbook = XLSX.read(data, { type: 'array' });
+          // Seleciona a primeira planilha pelo nome
+          const firstSheetName = workbook.SheetNames[0];
+          const worksheet = workbook.Sheets[firstSheetName];
+          const json = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+          resolve(json);
+        };
+        reader.onerror = (err) => reject(err);
+        reader.readAsArrayBuffer(file);
+      });
+    }
+
+    /**
+     * Atualiza a tabela HTML com os resultados do cruzamento. Cada linha recebe
+     * uma classe conforme o status de pagamento para permitir realce visual.
+     * @param {Array<object>} data Linhas de relatório a serem exibidas
+     */
+    function updateTable(data) {
+      resultTableBody.innerHTML = '';
+      data.forEach(row => {
+        const tr = document.createElement('tr');
+        tr.className = row.pago ? 'paid' : 'unpaid';
+        tr.innerHTML = `
+          <td>${row.guia}</td>
+          <td>${row.nome}</td>
+          <td>${row.dataAtend}</td>
+          <td>${row.valor}</td>
+          <td>${row.pago ? 'Sim' : 'Não'}</td>
+        `;
+        resultTableBody.appendChild(tr);
+      });
+    }
+
+    /**
+     * Formata diferentes representações de data para o formato ISO (AAAA-MM-DD).
+     * Caso não seja uma data válida, retorna o valor original.
+     * @param {*} value Valor extraído da planilha
+     * @returns {string} Data formatada ou valor original
+     */
+    function formatDate(value) {
+      if (!value) return '';
+      try {
+        // Algumas planilhas trazem datas como objetos Date ou strings ISO
+        const d = new Date(value);
+        if (!isNaN(d.getTime())) {
+          return d.toISOString().substring(0, 10);
+        }
+      } catch (e) {}
+      return String(value);
+    }
+
+    // Exportação para Excel
+    document.getElementById('exportExcelBtn').addEventListener('click', () => {
+      if (!resultData.length) return;
+      const worksheet = XLSX.utils.json_to_sheet(resultData.map(row => ({
+        'Nº Guia': row.guia,
+        'Nome': row.nome,
+        'Data Atendimento': row.dataAtend,
+        'Valor (R$)': row.valor,
+        'Pago': row.pago ? 'Sim' : 'Não'
+      })));
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'Relatório');
+      XLSX.writeFile(workbook, 'relatorio_conferencia.xlsx');
+    });
+
+    // Exportação para JSON
+    document.getElementById('exportJsonBtn').addEventListener('click', () => {
+      if (!resultData.length) return;
+      const blob = new Blob([JSON.stringify(resultData, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'relatorio_conferencia.json';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    });
+
+    // Exportação para PDF utilizando jsPDF e AutoTable
+    document.getElementById('exportPdfBtn').addEventListener('click', () => {
+      if (!resultData.length) return;
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF();
+      const tableColumn = ['Nº Guia', 'Nome', 'Data Atendimento', 'Valor (R$)', 'Pago'];
+      const tableRows = resultData.map(row => [
+        row.guia,
+        row.nome,
+        row.dataAtend,
+        row.valor,
+        row.pago ? 'Sim' : 'Não'
+      ]);
+      doc.autoTable({
+        head: [tableColumn],
+        body: tableRows,
+        styles: { fontSize: 8 },
+        headStyles: { fillColor: [220, 220, 220] }
+      });
+      doc.save('relatorio_conferencia.pdf');
+    });
+
+    // ===============================
+    // Segunda Seção: Associação Nome x Guia
+    const namesStatus = document.getElementById('namesStatus');
+    const namesResultBody = document.querySelector('#namesResultTable tbody');
+    let namesResult = [];
+
+    /**
+     * As planilhas que acompanham os convênios nem sempre possuem cabeçalhos
+     * padronizados. Por isso, ao procurar as colunas de nomes e códigos de
+     * guia utilizamos heurísticas baseadas na análise de todas as linhas.
+     * A detecção abaixo opera sobre matrizes de linhas, onde cada linha é
+     * representada como um array com as células na ordem em que aparecem
+     * na planilha. Dessa forma não dependemos de títulos de colunas.
+     */
+
+    /**
+     * Recebe um conjunto de linhas (arrays) e estima qual coluna contém
+     * predominantemente nomes. O algoritmo avalia cada coluna e soma a
+     * quantidade de células que possuem letras (A‑Z, incluindo acentos) e
+     * valor alfabético significativo. A coluna com maior contagem é
+     * selecionada. O valor retornado é o índice (zero‑based) da coluna.
+     * @param {Array<Array<any>>} rows Matrizes de linhas da planilha
+     * @returns {number|null} Índice da coluna que provavelmente contém nomes
+     */
+    function detectNameColumnIndex(rows) {
+      if (!rows || rows.length === 0) return null;
+      const cols = Math.max(...rows.map(r => r.length));
+      let bestCol = null;
+      let bestScore = -1;
+      for (let c = 0; c < cols; c++) {
+        let score = 0;
+        let totalLen = 0;
+        rows.forEach(row => {
+          const val = row[c];
+          if (val !== undefined && val !== null) {
+            const str = String(val).trim();
+            // Considerar somente valores que contenham pelo menos uma letra
+            if (/[A-Za-zÀ-ÿ]/.test(str)) {
+              score++;
+              totalLen += str.length;
+            }
+          }
+        });
+        // Calcula uma pontuação combinando a quantidade e o tamanho médio
+        const avgLen = score > 0 ? totalLen / score : 0;
+        const weightedScore = score * (avgLen / 5); // dá preferência a textos mais longos
+        if (weightedScore > bestScore) {
+          bestScore = weightedScore;
+          bestCol = c;
+        }
+      }
+      return bestCol;
+    }
+
+    /**
+     * Recebe um conjunto de linhas (arrays) e estima qual coluna contém
+     * predominantemente códigos (números de guia). Para cada coluna conta
+     * quantas células possuem uma sequência de dígitos entre 6 e 12
+     * caracteres — faixa típica para números de guia. A coluna com maior
+     * contagem é selecionada. Em caso de empate, prefere a que apresente
+     * valores numéricos com comprimento médio inferior a 14 dígitos (para
+     * diferenciar de campos como CPF ou códigos muito longos).
+     * @param {Array<Array<any>>} rows Matrizes de linhas da planilha
+     * @returns {number|null} Índice da coluna que provavelmente contém códigos
+     */
+    function detectCodeColumnIndex(rows) {
+      if (!rows || rows.length === 0) return null;
+      const cols = Math.max(...rows.map(r => r.length));
+      let bestCol = null;
+      let bestCount = -1;
+      let bestAvgDigits = Infinity;
+      for (let c = 0; c < cols; c++) {
+        let count = 0;
+        let totalDigits = 0;
+        rows.forEach(row => {
+          const val = row[c];
+          if (val !== undefined && val !== null) {
+            const str = String(val).replace(/\D/g, '');
+            if (str.length >= 6 && str.length <= 12) {
+              count++;
+              totalDigits += str.length;
+            }
+          }
+        });
+        if (count > bestCount) {
+          bestCount = count;
+          bestCol = c;
+          bestAvgDigits = count > 0 ? totalDigits / count : Infinity;
+        } else if (count === bestCount && count > 0) {
+          const avgDigits = totalDigits / count;
+          // Em caso de empate, escolhe a coluna cujo comprimento médio de dígitos
+          // esteja mais próximo de 10 (valores típicos de números de guia)
+          const diffBest = Math.abs(bestAvgDigits - 10);
+          const diffCurrent = Math.abs(avgDigits - 10);
+          if (diffCurrent < diffBest) {
+            bestCol = c;
+            bestAvgDigits = avgDigits;
+          }
+        }
+      }
+      return bestCol;
+    }
+
+    // Processa os dois arquivos para associar nomes a guias
+    document.getElementById('processNamesBtn').addEventListener('click', async () => {
+      const sourceFile = document.getElementById('sourceCodesFile').files[0];
+      const namesFile = document.getElementById('namesOnlyFile').files[0];
+      if (!sourceFile || !namesFile) {
+        namesStatus.textContent = 'Selecione os dois arquivos (com códigos e sem códigos).';
+        return;
+      }
+      namesStatus.textContent = 'Processando listas...';
+      namesResult = [];
+      try {
+        const sourceRows = await parseExcelFile(sourceFile);
+        const namesRows = await parseExcelFile(namesFile);
+        if (!sourceRows.length || !namesRows.length) {
+          namesStatus.textContent = 'Uma ou ambas as planilhas estão vazias.';
+          return;
+        }
+        /* Para detectar as colunas de nomes e códigos utilizamos as
+         * heurísticas definidas acima. Transformamos cada linha em um
+         * array de valores para preservar a ordem das colunas, evitando
+         * depender de cabeçalhos que possam estar ausentes ou incorretos.
+         */
+        const sourceArrays = sourceRows.map(row => Object.values(row));
+        const namesArrays = namesRows.map(row => Object.values(row));
+        const nameColSrcIdx = detectNameColumnIndex(sourceArrays);
+        const codeColSrcIdx = detectCodeColumnIndex(sourceArrays);
+        const nameColNamesIdx = detectNameColumnIndex(namesArrays);
+        if (nameColSrcIdx === null || codeColSrcIdx === null || nameColNamesIdx === null) {
+          namesStatus.textContent = 'Não foi possível detectar colunas de nomes e códigos nas planilhas.';
+          return;
+        }
+        // Constrói mapa nome (em minúsculas) -> set de códigos
+        const mapNameToCodes = new Map();
+        sourceArrays.forEach(arr => {
+          const nm = String(arr[nameColSrcIdx] || '').trim().toLowerCase();
+          const cdVal = arr[codeColSrcIdx];
+          if (nm && cdVal !== undefined && cdVal !== null) {
+            const codeStr = String(cdVal).replace(/\D/g, '');
+            if (codeStr) {
+              if (!mapNameToCodes.has(nm)) mapNameToCodes.set(nm, new Set());
+              mapNameToCodes.get(nm).add(codeStr);
+            }
+          }
+        });
+        // Para cada nome da planilha de nomes, coletar seus códigos
+        namesArrays.forEach(arr => {
+          const nmOriginal = String(arr[nameColNamesIdx] || '').trim();
+          const nmLower = nmOriginal.toLowerCase();
+          const codesSet = mapNameToCodes.get(nmLower);
+          const codes = codesSet ? Array.from(codesSet).join(', ') : '';
+          if (nmOriginal) {
+            namesResult.push({ nome: nmOriginal, codigos: codes });
+          }
+        });
+        updateNamesTable(namesResult);
+        namesStatus.textContent = 'Associação concluída.';
+        document.getElementById('exportNamesExcelBtn').disabled = false;
+        document.getElementById('exportNamesJsonBtn').disabled = false;
+      } catch (err) {
+        console.error(err);
+        namesStatus.textContent = 'Erro ao processar as listas: ' + err.message;
+      }
+    });
+
+    // Atualiza a tabela de resultados da seção de nomes
+    function updateNamesTable(data) {
+      namesResultBody.innerHTML = '';
+      data.forEach(row => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${row.nome}</td><td>${row.codigos}</td>`;
+        namesResultBody.appendChild(tr);
+      });
+    }
+
+    // Exportação dos nomes com códigos para Excel
+    document.getElementById('exportNamesExcelBtn').addEventListener('click', () => {
+      if (!namesResult.length) return;
+      const worksheet = XLSX.utils.json_to_sheet(namesResult.map(row => ({
+        'Nome': row.nome,
+        'Códigos de Guia': row.codigos
+      })));
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'NomesGuias');
+      XLSX.writeFile(workbook, 'nomes_codigos_guias.xlsx');
+    });
+
+    // Exportação dos nomes com códigos para JSON
+    document.getElementById('exportNamesJsonBtn').addEventListener('click', () => {
+      if (!namesResult.length) return;
+      const blob = new Blob([JSON.stringify(namesResult, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'nomes_codigos_guias.json';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    });
+  </script>
+</body>
+</html>
